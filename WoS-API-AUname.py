@@ -1,93 +1,45 @@
+import os
 import time
 import requests
 import pandas as pd
+from dotenv import load_dotenv
+
+# Load variables from the .env file
+load_dotenv()
 
 # --- CONFIGURATION ---
-API_KEY = "485e4a7c9d2a79e621258a3258802b209a7ad04c"
+API_KEY = os.getenv("CLARIVATE_API_KEY")
 BASE_URL = "https://api.clarivate.com/apis/wos-starter/v1/documents"
 
-# List of authors to query. 
-# Note: WoS usually expects "Lastname F" or "Lastname, Firstname" format.
+if not API_KEY:
+    raise ValueError("ERROR: CLARIVATE_API_KEY not found. Did you create your .env file?")
+
+# List of authors to query
 AUTHORS = [
-    "Aubert, Ronald",
-    "Baier, Rosa",
-    "Balk, Ethan",
-    "Barnett, Michael L.",
-    "Belanger, Emmanuelle",
-    "Bilinski, Alyssa",
-    "Burke Bryant, Elizabeth",
-    "Buxbaum, Jason",
-    "Cameron, Elizabeth",
-    "Clark, Melissa",
-    "Couch, Elyse",
-    "Moyo, Patience",
-    "Feinberg, Emily",
-    "Friedhoff, Stefanie",
-    "Fuse Brown, Erin",
-    "Gadbois, Emily",
-    "Galarraga, Omar",
-    "Gantenberg, Jason",
-    "Geng, Fangli",
-    "Gozalo, Pedro",
-    "Haroon, Janjua",
-    "Harrison, Jill",
-    "Harvey, Michael",
-    "Hayes, Kaleen",
-    "James, Wilmot",
-    "Kim, Daeho",
-    "Kosar, Cyrus",
-    "Lima, Julie",
-    "Marr, Jeffrey",
-    "McCreedy, Ellen",
-    "Mehrotra, Ateev",
-    "Meyers, David",
-    "Mor, Vincent",
-    "Murray, Roslyn",
-    "Papanicolas, Irene",
-    "Paul, Dakota",
-    "Popp, Jonah",
-    "Rahman, Momotazur",
-    "Resnik, Linda",
-    "Riester, Melissa",
-    "Rivera-Hernandez, Maricruz",
-    "Rivkees, Scott",
-    "Rooke-Ley, Hayden",
-    "Ryan, Andrew M.",
-    "Saloner, Brendan",
-    "Shireman, Theresa",
-    "Silverstein, Michael",
-    "Singh, Yashaswini",
-    "Spencer, Craig A.",
-    "Sullivan, Jennifer",
-    "Tobin-Tyler, Elizabeth",
-    "Trikalinos, Thomas",
-    "Trivedi, Amal",
-    "Trivedi, Nisha",
-    "Whaley, Christopher",
-    "White, Elizabeth M.",
-    "Wilcock, Andrew",
-    "Wilson, Ira B.",
-    "Wouters, Olivier J."
+    "Brainerd, Elizabeth", "Caves, Eleanor M", "Fuxjager, Matthew J",
+    "Green, P.A.", "Huerta-Sanchez, Emilia", "Kartzinel, Tyler",
+    "Kellner, James", "Porder, Stephen", "Ramachandran, Sohini",
+    "Rand, David", "Roberts, Thomas", "Sax, Dov", "Tatar, Marc",
+    "Tingle, J.", "Weinreich, Daniel",
 ]
 
-PUBLICATION_YEAR = 2025
+PUBLICATION_YEAR = "2020-2026"
 ORGANIZATION = "Brown University"
-OUTPUT_FILE = "/Users/kelseysawyer/Desktop/Projects/code/WoS-API/brown_authors_publications_2025.xlsx"
+OUTPUT_FILE = "/Users/kelseysawyer/Desktop/Projects/code/WoS-API/brown_authors_publications_enriched.xlsx"
 # ---------------------
 
 def fetch_wos_publications(author, api_key):
-    """Queries the WoS Starter API for a specific author, year, and institution."""
+    """Queries the WoS Starter API for a specific author, year range, and institution."""
     headers = {
         "X-ApiKey": api_key,
         "Accept": "application/json"
     }
     
-    # Constructing the WoS advanced search query
     query = f'AU=("{author}") AND OG="{ORGANIZATION}" AND PY={PUBLICATION_YEAR}'
     
     params = {
         "q": query,
-        "limit": 50,  # Max limit per page for Starter API is usually 50
+        "limit": 50,  
         "page": 1
     }
     
@@ -97,7 +49,6 @@ def fetch_wos_publications(author, api_key):
         try:
             response = requests.get(BASE_URL, headers=headers, params=params)
             
-            # Handle rate limiting gently
             if response.status_code == 429:
                 print("Rate limit reached. Sleeping for 5 seconds...")
                 time.sleep(5)
@@ -112,7 +63,6 @@ def fetch_wos_publications(author, api_key):
                 
             all_records.extend(hits)
             
-            # Check if there are more pages
             metadata = data.get("metadata", {})
             total_hits = metadata.get("total", 0)
             
@@ -120,7 +70,7 @@ def fetch_wos_publications(author, api_key):
                 break
                 
             params["page"] += 1
-            time.sleep(0.5)  # Polite pause between pagination calls
+            time.sleep(0.5) 
             
         except requests.exceptions.RequestException as e:
             print(f"Error querying author {author}: {e}")
@@ -129,45 +79,77 @@ def fetch_wos_publications(author, api_key):
     return all_records
 
 def parse_records(hits, target_author):
-    """Extracts specific fields from the JSON response safely."""
+    """Extracts base and enriched fields from the JSON response safely."""
     parsed_list = []
     
     for item in hits:
+        # Note: Debugging 'break' statements have been completely removed from here!
         uid = item.get("uid", "")
         
-        # Handle title safely (ensuring it's treated as a string)
+        # Base metadata
         title_data = item.get("title", "No Title")
         title = title_data if isinstance(title_data, str) else str(title_data)
         
-        # Extract Journal/Source name safely
+        # Document Type
+        doc_types = item.get("types", [])
+        doc_type = ", ".join(doc_types) if isinstance(doc_types, list) else str(doc_types)
+        
+        # --- FIXED: TIMES CITED EXTRACTION ---
+        times_cited = 0
+        citations_list = item.get("citations", [])
+        if isinstance(citations_list, list):
+            for citation_entry in citations_list:
+                if isinstance(citation_entry, dict) and citation_entry.get("db") == "WOS":
+                    times_cited = citation_entry.get("count", 0)
+                    break
+        
+        # Keywords
+        keywords_data = item.get("keywords", {}).get("authorKeywords", [])
+        keywords = ", ".join(keywords_data) if isinstance(keywords_data, list) else ""
+
+        # Journal / Source breakdowns
         source = item.get("source", {})
         journal = "Unknown Journal"
+        pub_year = "N/A"
+        volume = "N/A"
+        issue = "N/A"
+        pages = "N/A"
+        issn = "N/A"
+        
         if isinstance(source, dict):
-            # Change "title" to "sourceTitle"
             journal = source.get("sourceTitle", "Unknown Journal")
+            pub_year = source.get("publishYear", "N/A")
+            volume = source.get("volume", "N/A")
+            issue = source.get("issue", "N/A")
+            issn = source.get("issn", "N/A") if source.get("issn") else source.get("eissn", "N/A")
+            
+            pages_dict = source.get("pages", {})
+            if isinstance(pages_dict, dict):
+                pages = pages_dict.get("range", "N/A")
         elif isinstance(source, str):
             journal = source
             
-        # --- BULLETPROOF DOI EXTRACTION ---
+        # --- DOI & PMID EXTRACTION ---
         doi = "N/A"
+        pmid = "N/A"
+        identifiers = item.get("identifiers")
+        
         if "doi" in item and item["doi"]:
             doi = item["doi"]
-        else:
-            identifiers = item.get("identifiers")
-            if isinstance(identifiers, dict):
-                # Handles dict format: {"doi": "10.xxx/xxx"}
+            
+        if isinstance(identifiers, dict):
+            if doi == "N/A":
                 doi = identifiers.get("doi", "N/A")
-            elif isinstance(identifiers, list):
-                # Handles list format
-                for i in identifiers:
-                    if isinstance(i, dict) and i.get("type") == "doi":
+            pmid = identifiers.get("pmid", "N/A")
+        elif isinstance(identifiers, list):
+            for i in identifiers:
+                if isinstance(i, dict):
+                    if i.get("type") == "doi":
                         doi = i.get("value", "N/A")
-                        break
-                    elif isinstance(i, str) and ("10." in i or "/" in i):
-                        doi = i
-                        break
+                    elif i.get("type") == "pmid":
+                        pmid = i.get("value", "N/A")
 
-        # --- BULLETPROOF AUTHOR EXTRACTION ---
+        # --- AUTHOR EXTRACTION ---
         formatted_authors = "Unknown"
         names = item.get("names", {})
         if isinstance(names, dict):
@@ -187,16 +169,23 @@ def parse_records(hits, target_author):
             "WoS UID": uid,
             "Title": title,
             "Journal": journal,
+            "Doc Type": doc_type,
+            "Times Cited": times_cited,
             "DOI": doi,
+            "PMID": pmid,
+            "Volume": volume,
+            "Issue": issue,
+            "Pages": pages,
+            "ISSN": issn,
             "All Authors": formatted_authors,
-            "Year": PUBLICATION_YEAR
+            "Author Keywords": keywords,
+            "Year": pub_year
         })
         
     return parsed_list
 
 def main():
     all_extracted_data = []
-    
     print(f"Starting WoS Starter API query for {len(AUTHORS)} authors...", flush=True)
     
     for author in AUTHORS:
@@ -212,27 +201,17 @@ def main():
         
     if all_extracted_data:
         df = pd.DataFrame(all_extracted_data)
-        
-        # NOTE: We now deduplicate by BOTH Author AND UID. 
-        # This ensures that if two Brown authors on your list co-authored a paper, 
-        # it will successfully show up in BOTH of their tabs!
         df.drop_duplicates(subset=["Target Author Query", "WoS UID"], inplace=True)
         
         print("\nWriting data to Excel tabs...", flush=True)
         
-        # Open the Excel Writer
         with pd.ExcelWriter(OUTPUT_FILE, engine='openpyxl') as writer:
             for author in AUTHORS:
-                # Filter the master dataframe for just this author
                 author_df = df[df["Target Author Query"] == author]
                 
                 if not author_df.empty:
-                    # Clean up the author name because Excel tabs can't exceed 31 chars
-                    # and can't contain special characters like /, \, ?, *, :
                     tab_name = author.replace("*","").replace("/","").replace("\\","").replace("?","").replace(":","")
                     tab_name = tab_name[:31] 
-                    
-                    # Write this author's dataframe to their specific tab
                     author_df.to_excel(writer, sheet_name=tab_name, index=False)
         
         print(f"\nSuccess! Multi-tab Excel file saved as '{OUTPUT_FILE}'", flush=True)
